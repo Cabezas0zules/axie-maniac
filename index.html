@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Axie Maniac — Ranking Origins (Top 1000)</title>
+  <style>
+    /* --- simple styles --- */
+    :root{--bg1:#041025;--bg2:#20103a;--accent:#00e0ff}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,var(--bg1),var(--bg2));color:#fff}
+    .wrap{max-width:1100px;margin:0 auto;padding:28px;position:relative;z-index:2}
+    header{display:flex;gap:16px;align-items:center;margin-bottom:18px}
+    .logo-box{width:64px;height:64px;border-radius:12px;background:linear-gradient(135deg,#2ee6ff,#8b5cf6);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+    h1{margin:0;font-size:28px;background:linear-gradient(90deg,#7ee7ff,#d6b8ff);-webkit-background-clip:text;color:transparent}
+    p.lead{margin:4px 0 0;color:#bfc6d6;font-size:13px}
+    .controls{display:flex;gap:12px;align-items:center;margin:14px 0;flex-wrap:wrap}
+    input.search{padding:10px 14px;border-radius:999px;border:none;background:rgba(255,255,255,0.04);color:#fff;min-width:260px}
+    .status{color:#bfc6d6;font-size:13px}
+    .error{color:#ffd166;margin-left:10px}
+    .table-wrap{background:rgba(255,255,255,0.03);border-radius:12px;padding:8px;overflow:auto;border:1px solid rgba(255,255,255,0.04)}
+    table{width:100%;border-collapse:collapse;font-size:14px}
+    th,td{padding:10px;text-align:left;color:#dbe6ff}
+    thead th{font-size:12px;text-transform:uppercase;color:rgba(255,255,255,0.6)}
+    tr{border-top:1px solid rgba(255,255,255,0.03)}
+    tr:hover{background:rgba(255,255,255,0.02)}
+    .axie-img{width:40px;height:40px;border-radius:8px;object-fit:cover}
+    .note{color:#9fb0d6;margin-top:10px;font-size:13px}
+
+    /* simple floating axies background placeholder */
+    canvas.bg { position:fixed; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; opacity:0.28; }
+    .wrap{position:relative; z-index:2}
+    @media (max-width:700px){ h1{font-size:22px} .logo-box{width:52px;height:52px} }
+  </style>
+</head>
+<body>
+  <canvas class="bg" id="bgcanvas"></canvas>
+  <div class="wrap">
+    <header>
+      <div class="logo-box" aria-hidden>
+        <!-- simple axie svg icon -->
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none"><path d="M12 2C9.243 2 7 4.243 7 7c0 2.757 3 5 5 5s5-2.243 5-5c0-2.757-2.243-5-5-5z" fill="#fff"/></svg>
+      </div>
+      <div>
+        <h1>AXIE MANIAC</h1>
+        <p class="lead">Origins leaderboard — Libre y gratuito · Top 1000</p>
+      </div>
+    </header>
+
+    <div class="controls">
+      <input id="search" class="search" placeholder="Buscar jugador o puesto..." />
+      <div class="status" id="status">Cargando datos...</div>
+    </div>
+
+    <div class="table-wrap" id="tablewrap">
+      <table id="ranking">
+        <thead>
+          <tr><th>#</th><th>Jugador</th><th>MMR</th><th>Winrate</th><th>Axie principal</th></tr>
+        </thead>
+        <tbody id="ranking-body">
+          <tr><td colspan="5">Cargando...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note" id="note">Intentando obtener datos reales...</div>
+  </div>
+
+<script>
+/* ---------- Config y endpoints a probar ---------- */
+const ENDPOINTS = [
+  'https://game-api-origin.axieinfinity.com/leaderboard', // posible original
+  'https://game-api.axie.technology/api/v2/origins/leaderboard', // alternativa conocida
+  'https://api.allorigins.win/raw?url=https://game-api.axie.technology/api/v2/origins/leaderboard' // proxy público
+];
+
+const STATUS = document.getElementById('status');
+const NOTE = document.getElementById('note');
+const TBODY = document.getElementById('ranking-body');
+const SEARCH = document.getElementById('search');
+
+let players = []; // listado normalizado
+let lastFetch = null;
+
+/* Normaliza estructura posible a {items: [...] } -> players[] */
+function normalize(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  if (data.items) return data.items;
+  if (data.players) return data.players;
+  // si la API tiene otra estructura, intenta mapear campos comunes
+  if (data.rankings) return data.rankings;
+  return [];
+}
+
+/* Intenta cada endpoint en orden hasta que uno responda OK (y sea JSON). */
+async function tryFetchEndpoints() {
+  STATUS.textContent = 'Probando endpoints para datos reales...';
+  NOTE.textContent = 'Probando conexiones externas, esto puede tardar unos segundos.';
+  for (let url of ENDPOINTS) {
+    try {
+      STATUS.textContent = 'Probando: ' + url;
+      const controller = new AbortController();
+      const timeout = setTimeout(()=>controller.abort(), 8000);
+      const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      clearTimeout(timeout);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+
+      // Intentamos parsear JSON (algunos proxies devuelven texto plano)
+      let data = null;
+      try { data = JSON.parse(text); } catch(e) {
+        // si no es JSON directo, fallamos a favor del siguiente endpoint
+        throw new Error('No JSON');
+      }
+
+      const list = normalize(data);
+      if (!list || list.length === 0) throw new Error('Lista vacía');
+
+      // Normalizamos cada item a { rank, name, elo, win_rate, main_axie }
+      players = list.map((it, idx) => {
+        return {
+          rank: it.rank ?? (it.position ?? (idx+1)),
+          name: it.name ?? it.player_name ?? it.username ?? it.player ?? 'Desconocido',
+          elo: it.elo ?? it.mmr ?? it.score ?? it.rank_score ?? '-',
+          win_rate: it.win_rate ?? it.winRate ?? (it.wins && it.losses ? ((it.wins/(it.wins+it.losses))*100).toFixed(1) : undefined),
+          main_axie: it.main_axie ?? it.axie ?? (it.axies ? it.axies[0] : null)
+        };
+      });
+
+      lastFetch = new Date();
+      STATUS.textContent = 'Datos reales cargados desde: ' + url;
+      NOTE.textContent = 'Última actualización: ' + lastFetch.toLocaleString();
+      renderTable();
+      return true;
+    } catch (err) {
+      console.warn('Endpoint falló:', url, err);
+      // probar siguiente endpoint
+    }
+  }
+
+  // Si llegamos aquí, todos fallaron -> demo
+  STATUS.textContent = 'No se pudo obtener datos en vivo. Mostrando demo.';
+  NOTE.textContent = 'Si quieres datos reales aquí, implementa un proxy (ver instrucciones).';
+  loadDemo();
+  return false;
+}
+
+/* Demo convincente de 1000 jugadores para que veas la UI */
+function loadDemo() {
+  players = Array.from({length:1000}).map((_,i)=>({
+    rank: i+1,
+    name: ['Neo','Sora','Pepe','Lina','Kira','Mauri'][i%6] + '_' + (1000+i),
+    elo: Math.floor(1500 + Math.random()*1000),
+    win_rate: (Math.random()*100).toFixed(1),
+    main_axie: { name: 'Axie#' + (2000+i), img: 'https://picsum.photos/seed/axief'+i+'/80/80' }
+  }));
+  renderTable();
+}
+
+/* Render de la tabla filtrada por search */
+function renderTable() {
+  const q = (SEARCH.value || '').trim().toLowerCase();
+  const filtered = players.filter(p => {
+    if (!q) return true;
+    return (p.name && p.name.toLowerCase().includes(q)) || String(p.rank) === q;
+  }).slice(0, 1000);
+
+  TBODY.innerHTML = '';
+  if (filtered.length === 0) {
+    TBODY.innerHTML = '<tr><td colspan="5">No se encontró ningún jugador.</td></tr>';
+    return;
+  }
+
+  for (const p of filtered) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${p.rank}</td>
+      <td>
+        <div style="display:flex;align-items:center;gap:10px">
+          <div style="width:36px;height:36px;border-radius:8px;background:rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:center;font-weight:700">${String(p.name||'-').charAt(0)}</div>
+          <div><div style="font-weight:600">${p.name||'Desconocido'}</div><div style="font-size:12px;color:#9fb0d6">ID: ${p.client_id??p.id??'-'}</div></div>
+        </div>
+      </td>
+      <td>${p.elo ?? '-'}</td>
+      <td>${(p.win_rate !== undefined && p.win_rate !== null) ? (String(p.win_rate).includes('%')?p.win_rate:(p.win_rate+'%')) : '-'}</td>
+      <td><div style="display:flex;gap:10px;align-items:center"><img src="${(p.main_axie && p.main_axie.img) ? p.main_axie.img : 'https://picsum.photos/seed/axie/60/60'}" class="axie-img" alt="axie"><div style="font-size:13px">${(p.main_axie && p.main_axie.name) ? p.main_axie.name : '-'}</div></div></td>
+    `;
+    TBODY.appendChild(tr);
+  }
+}
+
+/* Auto-refresh y control de búsqueda */
+SEARCH.addEventListener('input', ()=> renderTable());
+
+async function start() {
+  const ok = await tryFetchEndpoints();
+  // auto-refresh cada 60 seg si real, si demo igual recarga datos demo
+  setInterval(async ()=>{
+    if (ok) {
+      // reintenta fetch real (si en primer intento se cargó real, lo volvemos a intentar)
+      tryFetchEndpoints();
+    } else {
+      // si demo, regenerar demo para variar (opcional)
+      loadDemo();
+    }
+  }, 60000);
+}
+
+start();
+
+/* ---------- Fondo: partículas + Axies flotantes estilo "silhouette" ---------- */
+(function bg(){
+  const c = document.getElementById('bgcanvas');
+  const ctx = c.getContext('2d');
+  function resize(){ c.width = innerWidth; c.height = innerHeight; }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // carga 6 iconos SVG de Axie (simples siluetas) codificados como imágenes
+  const axieSvgs = [
+    // small simple svg shapes (you can replace with real assets hosted on your repo)
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="28" r="12" fill="#9ad6ff"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M10 44c6-12 18-18 22-18s16 6 22 18" fill="#bfa6ff"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="14" y="18" width="36" height="22" rx="10" fill="#9affd6"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><ellipse cx="32" cy="30" rx="18" ry="12" fill="#ffd6a6"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M20 40c8-10 24-10 32 0" fill="#d6a6ff"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><polygon points="32,12 44,28 20,28" fill="#a6d6ff"/></svg>'
+  ].map(s=>('data:image/svg+xml;utf8,'+encodeURIComponent(s)));
+
+  const items = Array.from({length:18}).map((_,i)=>({
+    img: new Image(),
+    x: Math.random()*c.width,
+    y: Math.random()*c.height,
+    vx: (Math.random()-0.5)*0.2,
+    vy: (Math.random()-0.5)*0.2,
+    scale: 0.4 + Math.random()*1.2,
+    alpha: 0.06 + Math.random()*0.18
+  }));
+  items.forEach((it,i)=> it.img.src = axieSvgs[i % axieSvgs.length]);
+
+  function draw(){
+    ctx.clearRect(0,0,c.width,c.height);
+    items.forEach(it=>{
+      it.x += it.vx;
+      it.y += it.vy;
+      if(it.x < -100) it.x = c.width + 100;
+      if(it.x > c.width + 100) it.x = -100;
+      if(it.y < -100) it.y = c.height + 100;
+      if(it.y > c.height + 100) it.y = -100;
+      ctx.globalAlpha = it.alpha;
+      const w = 120 * it.scale;
+      const h = 120 * it.scale;
+      ctx.drawImage(it.img, it.x - w/2, it.y - h/2, w, h);
+    });
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(draw);
+  }
+  draw();
+})();
+</script>
+</body>
+</html>
